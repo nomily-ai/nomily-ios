@@ -6,7 +6,6 @@ private let log = Logger(subsystem: "com.nomily.app.ios", category: "asr")
 /// Drives the `primary → fallbacks` chain from `config.defaults.asr` for one
 /// audio file at a time. Writes `{name}.txt` + `{name}.asr.json` next to the
 /// decrypted audio so the artefacts travel together.
-///
 /// Since 2026-10-15 there are three more things, all for "transcription keeps failing / dies the moment you switch to the background":
 /// - **Keep-alive**: holds `BackgroundKeeper` for the whole transcription so switching to the background doesn't suspend it;
 /// - **Backoff retries**: **temporary** failures like network flakiness, 429s and timeouts are retried automatically,
@@ -51,13 +50,11 @@ final class TranscriptionService: ObservableObject {
     init(config: ConfigService) {
         self.config = config
         self.pending = Self.loadQueue()
-        // ★ Strip out entries whose "audio is already gone" at load time.
-        //
+        // Strip out entries whose "audio is already gone" at load time.
         // Relying only on the `fileExists` check inside `runDrainLoop` isn't enough: an entry that has used up all `maxAttempts`
         // is kept outside by `resumePending`'s gate, so drain never runs,
         // and "the user deleted that recording, but its failure record is still in the queue" hangs forever on
         // that line on the settings page, never clearing however you tap.
-        //
         // Done once at launch only (one `fileExists` per entry, on the order of tens), not on any hot path
         // other than `forget`.
         let before = pending.count
@@ -123,7 +120,6 @@ final class TranscriptionService: ObservableObject {
     }
 
     /// Whether this error is worth another round.
-    ///
     /// The test is "**could another attempt be different**", not "how serious is the error":
     /// - cancelled → don't retry (the user doesn't want it to run);
     /// - no provider configured / missing key / no endpoint configured → don't retry (config won't change on its own);
@@ -137,13 +133,17 @@ final class TranscriptionService: ObservableObject {
         case .missingCredentials, .noProviderConfigured, .tooShort,
              .azureRequiredForTranslation, .stillRunning, .taskFailed:
             return false
+        // Out of credit: waiting cannot change a billing state, so do not spend
+        // two more rounds of backoff before telling the user to top up.
+        case .http(let code, let body)
+            where (code == 429 || code == 402) && AsrError.looksLikeCreditError(body):
+            return false
         case .allProvidersUnreachable, .http, .transport, .decoding, .empty:
             return true
         }
     }
 
     /// Enqueue a job (the auto-transcription paths come through here).
-    ///
     /// The difference from calling `transcribe(...)` directly: **persist first, run second**. The difference only shows
     /// in the one case of "the app getting killed midway" — in that case the job that ran directly
     /// vanishes into thin air, and coming back the next day the user sees only an untranscribed recording with no idea
@@ -170,7 +170,6 @@ final class TranscriptionService: ObservableObject {
     }
 
     /// Enqueue and **wait for it to leave the queue** (success, giving up after exhausting attempts, or the audio being gone).
-    ///
     /// For callers that "wait for a result before refreshing the UI" — currently only the watch-arrival path: it used
     /// to `await transcribe` and then post `libraryDidChange`, so the library list would immediately
     /// bring up the transcription text. Note what's awaited is "**this job leaving the queue**", not "one particular `transcribe`
@@ -190,7 +189,6 @@ final class TranscriptionService: ObservableObject {
 
     /// Restart jobs that aren't finished yet. Hooked in at two points: **app launch** (`NomilyApp.init`) and
     /// **returning to the foreground** (`RootView`'s scenePhase becoming .active).
-    ///
     /// Only with this can it be called "background transcription" — `BackgroundKeeper` alone only survives "switching away for a bit",
     /// not "the system snuffing out the process under memory pressure". In that case the only way to recover
     /// is to start over from this list at the next launch.
@@ -200,7 +198,7 @@ final class TranscriptionService: ObservableObject {
     }
 
     /// Whether this clip is still queued for transcription (or mid-run).
-    /// ★ (2026-10-22) `AiTaskCenter`'s launch recovery reads this to tell
+    /// (2026-10-22) `AiTaskCenter`'s launch recovery reads this to tell
     /// "the queue replay will finish it" from "it died with the process".
     func hasPending(clipName: String) -> Bool {
         pending.contains { $0.name == clipName } || inFlight.contains(clipName)
@@ -289,13 +287,11 @@ final class TranscriptionService: ObservableObject {
     }
 
     /// One item in the retry queue (tapped by the user from the background jobs page / the detail page).
-    ///
-    /// ★ Added in the twelfth revision, 2026-10-16. It exists so that **callers don't have to assemble the path themselves**:
+    /// Added in the twelfth revision, 2026-10-16. It exists so that **callers don't have to assemble the path themselves**:
     /// `enqueue` identifies things by `fileURL.lastPathComponent`, so a caller would have to know
     /// the whole convention of "the audio is in `decryptedDir` and the job's name is the file name" — that is this class's
     /// internal knowledge, and scattering it into the UI would sooner or later produce one wrong path (say, using `root` instead of
     /// `decryptedDir`, showing up as "tapping retry does nothing").
-    ///
     /// Goes through `enqueue` rather than opening another path: for an **existing** entry `enqueue` only clears
     /// `attempts` and `lastError`, leaving `locales` / `enforceMinDuration` alone —
     /// that is, "retry" retries **the original job**, including the recognition language the user specified originally.
@@ -309,13 +305,11 @@ final class TranscriptionService: ObservableObject {
     /// Returns the first successful provider's `AsrResult` and writes
     /// the transcript pair to disk; throws the last provider's error if
     /// every provider fails (or `AsrError.empty` when no provider is wired).
-    ///
     /// `enforceMinDuration` gates `min_transcribe_duration` to the
     /// auto-transcribe-after-download path. Explicit taps on a Transcribe
     /// button always bypass the gate — user intent overrides the
     /// threshold, which otherwise surfaces a confusing error right after
     /// the user just asked to transcribe a short clip.
-    ///
     /// `viaQueue` is an internal switch for the queue itself; don't pass it from outside: it decides whether a failure
     /// goes back to the queue for another go, and whether to try a few more rounds on the backoff schedule.
     func transcribe(
@@ -333,8 +327,7 @@ final class TranscriptionService: ObservableObject {
             return try await existing.value
         }
 
-        // ★ The keep-alive starts at this instant and holds until this job leaves.
-        //
+        // The keep-alive starts at this instant and holds until this job leaves.
         // The placement matters: it must be taken **outside** the `Task`. Put it inside and, since `Task` starts
         // asynchronously, there's a window between "the user taps transcribe" and "the task actually runs"; if the user
         // switches away in that window, no one is holding the process up — and that's precisely the easiest moment to switch away.
@@ -407,7 +400,7 @@ final class TranscriptionService: ObservableObject {
             if minDuration > 0,
                let duration = OpusOgg.duration(ofOggOpusAt: fileURL),
                duration < Double(minDuration) {
-                // ★ 2026-10-30（用户截图：267 KB 的 .opus 被判"0.0 秒已放弃"）：
+                // （用户截图：267 KB 的 .opus 被判"0.0 秒已放弃"）：
                 // granule 解析出 0 多半是异常 mux/部分写入——Ogg 页在、granule≈0，
                 // 但文件本身不小。按线缆字节估一遍时长兜底（166 B ≈ 20 ms；mux 后
                 // 文件带 Ogg 页头，实际 1 s ≈ 200 B 出头，取 200 保守）：估出来够长
@@ -478,7 +471,7 @@ final class TranscriptionService: ObservableObject {
             uploadURL = converted
         }
 
-        // ★ 2026-11-02: 把实际上传文件的体积 + 文件头 16 字节十六进制写进诊断日志。
+        // 把实际上传文件的体积 + 文件头 16 字节十六进制写进诊断日志。
         //   上次排查「HTTP 422 InvalidAudioFormat」时拿不到文件本体（app group 拷不出
         //   来），只能靠猜容器内容；有这行，下次拉日志一眼就能分辨 OggS/ftyp/encryt/垃圾。
         let magicHex: String = {
@@ -522,14 +515,14 @@ final class TranscriptionService: ObservableObject {
                     result = Self.remapTimestamps(result, ranges: vadRanges)
                 }
                 try Task.checkCancellation()
-                // ★ 2026-10-22: the diag file had no trace of *which* provider
+                // the diag file had no trace of *which* provider
                 // ran, which is how "ASR provider returned HTTP 422" survived a
                 // whole day without an answer. One line per attempt, success or
                 // failure — the ASR path is low-frequency, so this cannot flood
                 // the 512 KB ring.
                 TicNoteDiagLog.log("ASR", "ok clip=\(key) provider=\(name) chars=\(result.text.count) segments=\(result.segments.count)")
                 try writeArtefacts(result, audioName: key)
-                // ★ "Summarize right after transcribing" (2026-10-18). The hook lives here rather than in every
+                // "Summarize right after transcribing" (2026-10-18). The hook lives here rather than in every
                 //   caller: manual, auto-after-download and the resumed queue all funnel through
                 //   this line, so one call covers all three — and a summary can only be generated
                 //   once the `.asr.json` is actually on disk, which is exactly this moment.
@@ -622,13 +615,13 @@ final class TranscriptionService: ObservableObject {
             // this phone actually has an offline model for the language we'd ask it for.
             return config.config.onDeviceASREnabled
         case "sensevoice":
-            // ★ 2026-11-02: 本机 SenseVoice 模型——下载过就能用，无凭据。
+            // 本机 SenseVoice 模型——下载过就能用，无凭据。
             return SenseVoiceModelStore.isDownloadedStatic
         case "custom":
             guard let c = config.config.asrProviders.custom else { return false }
             return !c.endpoint.isEmpty
         case "aliyun":
-            // ★ 2026-10-22: wired file transcription. Needs the AK pair (probe
+            // wired file transcription. Needs the AK pair (probe
             // covers it) plus the two things the probe can't check: the NLS
             // project Appkey and an OSS bucket to stage the audio in.
             guard let c = config.config.asrProviders.cloud?["aliyun"] else { return false }
@@ -660,13 +653,13 @@ final class TranscriptionService: ObservableObject {
             let client = LocalASR(host: local.host, port: local.port)
             return try await client.transcribe(fileURL: fileURL)
         case "ondevice":
-            // ★ Belt and braces: `hasCredentials` already filters this out when the switch is
+            // Belt and braces: `hasCredentials` already filters this out when the switch is
             //   off, but a queued job can name a provider from an older config — reaching
             //   `Speech` after the user disabled it is exactly what used to crash on launch.
             guard config.config.onDeviceASREnabled else {
                 throw AsrError.missingCredentials("On-device speech")
             }
-            // ★ Offline, on the phone, no key. The locale has to be *named* — Apple has no
+            // Offline, on the phone, no key. The locale has to be *named* — Apple has no
             // auto-detect — so an explicitly chosen source language wins, otherwise the UI
             // language is the best guess (a zh-Hans user recording Chinese needs no setup).
             let locale = locales?.first
@@ -674,7 +667,7 @@ final class TranscriptionService: ObservableObject {
                 ?? (config.config.appLanguage ?? Locale.current.identifier)
             return try await OnDeviceASR.transcribeFile(url: fileURL, localeID: locale)
         case "sensevoice":
-            // ★ 2026-11-02: SenseVoice 本机推理（sherpa-onnx）——离线、无 Key，
+            // SenseVoice 本机推理（sherpa-onnx）——离线、无 Key，
             // 中/英/日/韩/粤。引擎内部自己切片，时间戳按片回填。
             return try await SenseVoiceASR.transcribe(fileURL: fileURL, locales: locales)
         case "custom":
@@ -682,7 +675,7 @@ final class TranscriptionService: ObservableObject {
                   !custom.endpoint.isEmpty else {
                 throw AsrError.missingCredentials("Custom server")
             }
-            // ★ 2026-11-04: 同一个"自定义服务"入口下有两种接口形态。百炼（阿里云
+            // 同一个"自定义服务"入口下有两种接口形态。百炼（阿里云
             // Model Studio）不提供 /audio/transcriptions，它把 ASR 放在
             // chat/completions 的 input_audio 里，模型是 qwen3-asr-flash——所以按
             // 配置里的 protocol 分派，而不是靠猜对端。
