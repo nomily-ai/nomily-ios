@@ -8,13 +8,11 @@ private let log = Logger(subsystem: "com.nomily.app.ios", category: "asr.custom"
 /// `POST /v1/audio/transcriptions` API — the de-facto standard for self-hosted
 /// whisper servers (faster-whisper-server, whisper.cpp `server`, speaches…) and
 /// for Whisper-compatible clouds (Groq, Deepinfra, SiliconFlow…).
-///
 /// Why this shape and not the `local` provider's protocol: the local pair
 /// (`/v1/listen` WebSocket + `/v1/transcribe` octet-stream) is Nomily's own
 /// ad-hoc server contract, which nobody else implements. `/v1/audio/transcriptions`
 /// is what the rest of the world speaks, so "custom" is a drop-in for an
 /// existing deployment with zero server-side work.
-///
 /// Scope: **file transcription only**. Live transcription has no standard, so a
 /// custom primary falls back to the on-device recogniser in the live page (the
 /// provider chain appends `ondevice` for exactly this reason).
@@ -84,7 +82,6 @@ struct CustomASR {
     // MARK: - Endpoint normalisation
 
     /// Accepts every shape a user is likely to paste and lands on the transcriptions path:
-    ///
     /// | pasted | produced |
     /// |---|---|
     /// | `http://h:8000` | `http://h:8000/v1/audio/transcriptions` |
@@ -164,15 +161,33 @@ struct CustomASR {
         var total: Int
     }
 
+    /// `GET {root}/models`, used by `listModels` and `probe`.
+    ///
+    /// The root is derived the same way as `transcriptionsURL`, so both requests
+    /// land on the same API version: a pasted `/v1/audio/transcriptions` is
+    /// reduced to `/v1`, and a version segment the user typed (`/v1`,
+    /// `/openai/v1`, `…/compatible-mode/v1`) is kept. Walking up one path
+    /// component instead sent OpenAI's own base to `api.openai.com/models`
+    /// rather than `/v1/models`, and the server answered 404.
+    static func modelsURL(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        for tail in ["/audio/transcriptions", "/audio/translations"]
+        where s.lowercased().hasSuffix(tail) {
+            s.removeLast(tail.count)
+            break
+        }
+        guard let base = normalizedBase(s) else { return nil }
+        return LLMEndpoint.modelsURL(base)
+    }
+
     /// `GET {base}/v1/models` — the OpenAI-compatible listing. The UI only
     /// offers models that can actually transcribe audio; chat/embedding/image
     /// models would just produce failures the user can't debug.
     static func listModels(endpoint: String, apiKey: String, timeout: TimeInterval = 8) async -> ModelListResult? {
-        guard var base = normalizedBase(endpoint), let root = URL(string: base) else {
+        guard let url = modelsURL(endpoint).flatMap({ URL(string: $0) }) else {
             return nil
         }
-        base = root.deletingLastPathComponent().appendingPathComponent("models").absoluteString
-        guard let url = URL(string: base) else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = timeout
@@ -214,19 +229,12 @@ struct CustomASR {
     }
 
     /// "Is this server reachable and is the key accepted?"
-    ///
     /// `GET {base}/models` is part of the OpenAI-compatible surface and every
     /// implementation has it. Any HTTP response proves reachability; 200 proves the
     /// key too; 401/403 means "server fine, key wrong" — reported distinctly because
     /// that is a different fix (fix the key, not the network).
     static func probe(endpoint: String, apiKey: String, timeout: TimeInterval = 6) async -> ProbeResult {
-        guard var base = normalizedBase(endpoint), let root = URL(string: base) else {
-            return ProbeResult(ok: false, detail: nil, error: L10n.ASR.localProbeNoHost)
-        }
-        base = root.deletingLastPathComponent().appendingPathComponent("models").absoluteString
-        // ^ `/v1/audio/transcriptions` → `/v1/models`; a bare host would lose nothing
-        //   because `normalizedBase` guarantees a path we can walk up from.
-        guard let url = URL(string: base) else {
+        guard let url = modelsURL(endpoint).flatMap({ URL(string: $0) }) else {
             return ProbeResult(ok: false, detail: nil, error: L10n.ASR.localProbeNoHost)
         }
         var req = URLRequest(url: url)
@@ -296,7 +304,7 @@ struct CustomASR {
             body.append(Data("\r\n".utf8))
         }
 
-        /// ★ 2026-11-02: 补上闭合边界。缺了它，严格实现（python-multipart，
+        /// 补上闭合边界。缺了它，严格实现（python-multipart，
         ///   即 FastAPI 的解析层）会把整个 body 当作未终结的 part 丢弃——真机
         ///   诊断日志里 custom provider 的 422
         ///   `{"loc":["body","file"],"msg":"Field required"}` 就是这个。
